@@ -1,11 +1,12 @@
 diff --git a/firmware/main/stackchan/avatar/skins/default/default.cpp b/firmware/main/stackchan/avatar/skins/default/default.cpp
 --- a/firmware/main/stackchan/avatar/skins/default/default.cpp
 +++ b/firmware/main/stackchan/avatar/skins/default/default.cpp
-@@ -4,9 +4,16 @@
+@@ -4,9 +4,17 @@
   * SPDX-License-Identifier: MIT
   */
  #include "default.h"
 +#include <memory>
++#include <esp_log.h>
 +#include <hal/utils/jpeg_to_image/jpeg_decoder.h>
  
  using namespace uitk::lvgl_cpp;
@@ -18,7 +19,7 @@ diff --git a/firmware/main/stackchan/avatar/skins/default/default.cpp b/firmware
  
  void DefaultAvatar::init(lv_obj_t* parent, const lv_font_t* font)
  {
-@@ -21,6 +28,20 @@
+@@ -21,6 +29,23 @@
      _key_elements.leftEye  = std::make_unique<DefaultEyes>(_pannel->get(), primaryColor, secondaryColor, true);
      _key_elements.rightEye = std::make_unique<DefaultEyes>(_pannel->get(), primaryColor, secondaryColor, false);
      _key_elements.mouth    = std::make_unique<DefaultMouth>(_pannel->get(), primaryColor, secondaryColor);
@@ -30,11 +31,14 @@ diff --git a/firmware/main/stackchan/avatar/skins/default/default.cpp b/firmware
 +        _yan_su_portrait = jpeg_dec::decode_to_lvgl(yan_su_avatar::jpeg, yan_su_avatar::jpeg_len);
 +    }
 +    if (_yan_su_portrait) {
++        ESP_LOGI("YanSuAvatar", "portrait ready");
 +        lv_obj_t* portrait = lv_image_create(_pannel->get());
 +        lv_image_set_src(portrait, _yan_su_portrait->image_dsc());
 +        lv_obj_set_size(portrait, 320, 240);
 +        lv_obj_align(portrait, LV_ALIGN_CENTER, 0, 0);
 +        lv_obj_remove_flag(portrait, LV_OBJ_FLAG_SCROLLABLE);
++    } else {
++        ESP_LOGE("YanSuAvatar", "portrait decode failed; falling back to the default face");
 +    }
      _key_elements.speechBubble =
          std::make_unique<DefaultSpeechBubble>(_pannel->get(), primaryColor, secondaryColor, font);
