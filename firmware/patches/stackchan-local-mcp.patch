@@ -45,8 +45,8 @@ diff --git a/firmware/main/main.cpp b/firmware/main/main.cpp
 +                // every app. Calling requestXiaozhiStart() directly from the
 +                // HTTP task skipped that teardown and crashed in
 +                // lv_event_mark_deleted().
-+                for (const auto& props : GetMooncake().getAppProps()) {
-+                    if (props.name == "AI.AGENT") {
++                for (const auto& props : GetMooncake().getAllAppProps()) {
++                    if (props.info.name == "AI.AGENT") {
 +                        GetMooncake().openApp(props.appID);
 +                        break;
 +                    }
