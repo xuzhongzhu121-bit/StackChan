@@ -92,6 +92,22 @@ diff --git a/firmware/main/main.cpp b/firmware/main/main.cpp
              if (GetHAL().isXiaozhiStartRequested()) {
                  break;
              }
+@@ -61,5 +92,15 @@
+     }
+ 
+     // Start xiaozhi, never returns
++    if (skip_mooncake) {
++        // Give the local body-control HTTP server time to finish Wi-Fi and
++        // httpd startup before XiaoZhi claims the remaining internal SRAM.
++        // Starting both concurrently made httpd_start fail with
++        // ESP_ERR_HTTPD_TASK and left us unable to trigger listening.
++        for (int i = 0; i < 100; ++i) {
++            GetHAL().feedTheDog();
++            GetHAL().delay(100);
++        }
++    }
+     GetHAL().startXiaozhi();
+ }
 diff --git a/firmware/main/hal/hal.h b/firmware/main/hal/hal.h
 --- a/firmware/main/hal/hal.h
 +++ b/firmware/main/hal/hal.h
