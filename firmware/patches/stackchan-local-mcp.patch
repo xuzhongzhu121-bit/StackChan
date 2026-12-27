@@ -121,7 +121,7 @@ diff --git a/firmware/main/hal/hal_local_mcp.cpp b/firmware/main/hal/hal_local_m
 new file mode 100644
 --- /dev/null
 +++ b/firmware/main/hal/hal_local_mcp.cpp
-@@ -0,0 +1,316 @@
+@@ -0,0 +1,325 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 M5Stack Technology CO LTD
 + * SPDX-License-Identifier: MIT
@@ -132,6 +132,7 @@ new file mode 100644
 + * Xiaozhi's Application task to be running.
 + */
 +#include "hal.h"
++#include <hal/board/hal_bridge.h>
 +#include <mooncake_log.h>
 +#include <stackchan/stackchan.h>
 +#include <apps/common/common.h>
@@ -322,6 +323,14 @@ new file mode 100644
 +        // Open through Mooncake's normal app-open path. The AI app's onOpen()
 +        // sets the xiaozhi start request only after the launcher has closed.
 +        GetHAL().requestAiAppOpen();
++        cJSON_AddBoolToObject(result, "requested", 1);
++        return true;
++    }
++
++    if (name == "start_ai_listen") {
++        // Same event path as tapping the avatar: when XiaoZhi is idle this
++        // opens the audio channel so WebSocket mode finally connects.
++        hal_bridge::toggle_xiaozhi_chat_state();
 +        cJSON_AddBoolToObject(result, "requested", 1);
 +        return true;
 +    }
