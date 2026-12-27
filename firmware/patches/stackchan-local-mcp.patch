@@ -32,6 +32,70 @@ diff --git a/firmware/main/Kconfig.projbuild b/firmware/main/Kconfig.projbuild
  
  endmenu
  
+diff --git a/firmware/main/main.cpp b/firmware/main/main.cpp
+--- a/firmware/main/main.cpp
++++ b/firmware/main/main.cpp
+@@ -50,6 +50,20 @@
+ 
+             GetMooncake().update();
+ 
++            if (GetHAL().consumeAiAppOpenRequest()) {
++                // Reach AI through the normal app-open path so the launcher
++                // closes and destroys its LVGL view before Mooncake uninstalls
++                // every app. Calling requestXiaozhiStart() directly from the
++                // HTTP task skipped that teardown and crashed in
++                // lv_event_mark_deleted().
++                for (const auto& props : GetMooncake().getAppProps()) {
++                    if (props.name == "AI.AGENT") {
++                        GetMooncake().openApp(props.appID);
++                        break;
++                    }
++                }
++            }
++
+             if (GetHAL().isXiaozhiStartRequested()) {
+                 break;
+             }
+diff --git a/firmware/main/hal/hal.h b/firmware/main/hal/hal.h
+--- a/firmware/main/hal/hal.h
++++ b/firmware/main/hal/hal.h
+@@ -207,11 +207,21 @@
+     {
+         _xiaozhi_start_requested = true;
+     }
+-    bool isXiaozhiStartRequested()
+-    {
+-        return _xiaozhi_start_requested;
+-    }
+-    void startXiaozhi();
++  bool isXiaozhiStartRequested()
++  {
++  return _xiaozhi_start_requested;
++  }
++  void requestAiAppOpen()
++  {
++  _ai_app_open_requested = true;
++  }
++  bool consumeAiAppOpenRequest()
++  {
++  const bool requested = _ai_app_open_requested;
++  _ai_app_open_requested = false;
++  return requested;
++  }
++  void startXiaozhi();
+     XiaozhiConfig_t getXiaozhiConfig();
+     void setXiaozhiConfig(XiaozhiConfig_t config);
+ 
+@@ -304,7 +314,8 @@
+     void clearupMicTest();
+ 
+ private:
+-    bool _xiaozhi_start_requested = false;
++  bool _xiaozhi_start_requested = false;
++  bool _ai_app_open_requested = false;
+ 
+     void xiaozhi_board_init();
+     void lvgl_init();
 diff --git a/firmware/main/hal/hal.cpp b/firmware/main/hal/hal.cpp
 --- a/firmware/main/hal/hal.cpp
 +++ b/firmware/main/hal/hal.cpp
@@ -255,9 +319,9 @@ new file mode 100644
 +    }
 +
 +    if (name == "start_ai_agent") {
-+        // Test/remote-open path: main.cpp will uninstall Mooncake and enter
-+        // XiaoZhi. It does not return to the launcher until reboot.
-+        GetHAL().requestXiaozhiStart();
++        // Open through Mooncake's normal app-open path. The AI app's onOpen()
++        // sets the xiaozhi start request only after the launcher has closed.
++        GetHAL().requestAiAppOpen();
 +        cJSON_AddBoolToObject(result, "requested", 1);
 +        return true;
 +    }
