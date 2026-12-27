@@ -57,7 +57,7 @@ diff --git a/firmware/main/hal/hal_local_mcp.cpp b/firmware/main/hal/hal_local_m
 new file mode 100644
 --- /dev/null
 +++ b/firmware/main/hal/hal_local_mcp.cpp
-@@ -0,0 +1,308 @@
+@@ -0,0 +1,316 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 M5Stack Technology CO LTD
 + * SPDX-License-Identifier: MIT
@@ -251,6 +251,14 @@ new file mode 100644
 +            GetStackChan().rightNeonLight().setColor(0, 0, 0);
 +        }
 +        cJSON_AddBoolToObject(result, "off", 1);
++        return true;
++    }
++
++    if (name == "start_ai_agent") {
++        // Test/remote-open path: main.cpp will uninstall Mooncake and enter
++        // XiaoZhi. It does not return to the launcher until reboot.
++        GetHAL().requestXiaozhiStart();
++        cJSON_AddBoolToObject(result, "requested", 1);
 +        return true;
 +    }
 +
