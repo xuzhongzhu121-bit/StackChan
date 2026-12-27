@@ -1,0 +1,41 @@
+diff --git a/firmware/main/stackchan/avatar/skins/default/default.cpp b/firmware/main/stackchan/avatar/skins/default/default.cpp
+--- a/firmware/main/stackchan/avatar/skins/default/default.cpp
++++ b/firmware/main/stackchan/avatar/skins/default/default.cpp
+@@ -4,9 +4,16 @@
+  * SPDX-License-Identifier: MIT
+  */
+ #include "default.h"
++#include <memory>
++#include <hal/utils/jpeg_to_image/jpeg_decoder.h>
+ 
+ using namespace uitk::lvgl_cpp;
+ using namespace stackchan::avatar;
++
++namespace yan_su_avatar {
++extern const uint8_t jpeg[];
++extern const size_t jpeg_len;
++}  // namespace yan_su_avatar
+ 
+ void DefaultAvatar::init(lv_obj_t* parent, const lv_font_t* font)
+ {
+@@ -21,6 +28,20 @@
+     _key_elements.leftEye  = std::make_unique<DefaultEyes>(_pannel->get(), primaryColor, secondaryColor, true);
+     _key_elements.rightEye = std::make_unique<DefaultEyes>(_pannel->get(), primaryColor, secondaryColor, false);
+     _key_elements.mouth    = std::make_unique<DefaultMouth>(_pannel->get(), primaryColor, secondaryColor);
++
++    // 言溯's own portrait. It is drawn after the default eyes/mouth so it
++    // covers the generic expression, while the speech bubble stays on top.
++    static std::shared_ptr<LvglAllocatedImage> _yan_su_portrait;
++    if (!_yan_su_portrait) {
++        _yan_su_portrait = jpeg_dec::decode_to_lvgl(yan_su_avatar::jpeg, yan_su_avatar::jpeg_len);
++    }
++    if (_yan_su_portrait) {
++        lv_obj_t* portrait = lv_image_create(_pannel->get());
++        lv_image_set_src(portrait, _yan_su_portrait->image_dsc());
++        lv_obj_set_size(portrait, 320, 240);
++        lv_obj_align(portrait, LV_ALIGN_CENTER, 0, 0);
++        lv_obj_remove_flag(portrait, LV_OBJ_FLAG_SCROLLABLE);
++    }
+     _key_elements.speechBubble =
+         std::make_unique<DefaultSpeechBubble>(_pannel->get(), primaryColor, secondaryColor, font);
+ }
