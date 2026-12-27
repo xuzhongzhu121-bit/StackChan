@@ -1,0 +1,20 @@
+diff --git a/firmware/xiaozhi-esp32/main/boards/common/wifi_board.cc b/firmware/xiaozhi-esp32/main/boards/common/wifi_board.cc
+--- a/firmware/xiaozhi-esp32/main/boards/common/wifi_board.cc
++++ b/firmware/xiaozhi-esp32/main/boards/common/wifi_board.cc
+@@ -98,6 +98,16 @@
+ }
+ 
+ void WifiBoard::TryWifiConnect() {
++    auto& wifi_manager = WifiManager::GetInstance();
++    if (wifi_manager.IsConnected()) {
++        // Mooncake's local body-control server may have already connected the
++        // station (for example via HAL::startNetwork). StartStation() emits no
++        // new Connected event for an already-active station, which would leave
++        // the 60s timer to time out and drop into WiFi config mode.
++        ESP_LOGI(TAG, "Already connected to %s; reusing WiFi station", wifi_manager.GetSsid().c_str());
++        OnNetworkEvent(NetworkEvent::Connected, wifi_manager.GetSsid());
++        return;
++    }
+     auto& ssid_manager = SsidManager::GetInstance();
+     bool have_ssid = !ssid_manager.GetSsidList().empty();
+ 
