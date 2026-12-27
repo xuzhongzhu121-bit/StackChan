@@ -1,0 +1,368 @@
+diff --git a/firmware/main/CMakeLists.txt b/firmware/main/CMakeLists.txt
+--- a/firmware/main/CMakeLists.txt
++++ b/firmware/main/CMakeLists.txt
+@@ -308,6 +308,7 @@
+                         esp_psram
+                         esp_netif
+                         esp_http_client
++                        esp_http_server
+                         mbedtls
+                         espressif__cjson
+                         esp_eth
+diff --git a/firmware/main/Kconfig.projbuild b/firmware/main/Kconfig.projbuild
+--- a/firmware/main/Kconfig.projbuild
++++ b/firmware/main/Kconfig.projbuild
+@@ -8,6 +8,19 @@
+         The HAL composes endpoint paths like /stackChan/device/user,
+         /stackChan/apps and /stackChan/ws from this base. Override in your
+         sdkconfig.defaults.local to point at a self-hosted deployment.
++
++endmenu
++
++menu "StackChan Local Body Control"
++
++config STACKCHAN_LOCAL_MCP_TOKEN
++    string "Local body-control bearer token"
++    default ""
++    help
++        Token required in the X-StackChan-Token header by the local
++        body-control HTTP server on port 8788. Leave empty to disable the
++        server. Generate a random token per build and keep it out of the
++        repository (for example via sdkconfig.defaults.local).
+ 
+ endmenu
+ 
+diff --git a/firmware/main/hal/hal.cpp b/firmware/main/hal/hal.cpp
+--- a/firmware/main/hal/hal.cpp
++++ b/firmware/main/hal/hal.cpp
+@@ -11,6 +11,9 @@
+ static std::unique_ptr<Hal> _hal_instance;
+ static const std::string_view _tag = "HAL";
+ 
++// Local body-control server (DSH/言溯). Defined in hal_local_mcp.cpp.
++void stackchan_local_mcp_start();
++
+ Hal& GetHAL()
+ {
+     if (!_hal_instance) {
+@@ -40,6 +43,7 @@
+     imu_init();
+     servo_init();
+     lvgl_init();
++    stackchan_local_mcp_start();
+ }
+ 
+ /* -------------------------------------------------------------------------- */
+diff --git a/firmware/main/hal/hal_local_mcp.cpp b/firmware/main/hal/hal_local_mcp.cpp
+new file mode 100644
+--- /dev/null
++++ b/firmware/main/hal/hal_local_mcp.cpp
+@@ -0,0 +1,308 @@
++/*
++ * SPDX-FileCopyrightText: 2026 M5Stack Technology CO LTD
++ * SPDX-License-Identifier: MIT
++ *
++ * Local body-control endpoint for the DSH/言溯 setup.
++ * This is intentionally separate from the XiaoZhi cloud MCP path: it keeps
++ * working while the original Mooncake apps are on screen and does not require
++ * Xiaozhi's Application task to be running.
++ */
++#include "hal.h"
++#include <mooncake_log.h>
++#include <stackchan/stackchan.h>
++#include <apps/common/common.h>
++#include <esp_http_server.h>
++#include <cJSON.h>
++#include <freertos/FreeRTOS.h>
++#include <freertos/task.h>
++#include <cstring>
++#include <string>
++
++using namespace stackchan;
++
++static const std::string_view _tag = "LOCAL-MCP";
++static httpd_handle_t _local_mcp_server = nullptr;
++
++static const char* _status_text(int status)
++{
++    switch (status) {
++        case 200:
++            return "200 OK";
++        case 400:
++            return "400 Bad Request";
++        case 403:
++            return "403 Forbidden";
++        case 404:
++            return "404 Not Found";
++        case 413:
++            return "413 Payload Too Large";
++        default:
++            return "500 Internal Server Error";
++    }
++}
++
++static esp_err_t _send_json(httpd_req_t* req, int status, cJSON* root)
++{
++    char* text = cJSON_PrintUnformatted(root);
++    cJSON_Delete(root);
++    if (text == nullptr) {
++        return httpd_resp_send_500(req);
++    }
++    httpd_resp_set_status(req, _status_text(status));
++    httpd_resp_set_type(req, "application/json");
++    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
++    const esp_err_t result = httpd_resp_send(req, text, strlen(text));
++    cJSON_free(text);
++    return result;
++}
++
++static esp_err_t _send_error(httpd_req_t* req, int status, const char* message)
++{
++    cJSON* root = cJSON_CreateObject();
++    if (root == nullptr) return httpd_resp_send_500(req);
++    cJSON_AddBoolToObject(root, "ok", 0);
++    cJSON_AddStringToObject(root, "error", message);
++    return _send_json(req, status, root);
++}
++
++static bool _authorized(httpd_req_t* req)
++{
++    const char* expected = CONFIG_STACKCHAN_LOCAL_MCP_TOKEN;
++    if (expected == nullptr || expected[0] == '\0') return false;
++    const size_t expected_len = strlen(expected);
++    const size_t header_len   = httpd_req_get_hdr_value_len(req, "X-StackChan-Token");
++    if (header_len != expected_len) return false;
++    char header[128];
++    if (expected_len + 1 > sizeof(header)) return false;
++    if (httpd_req_get_hdr_value_str(req, "X-StackChan-Token", header, sizeof(header)) != ESP_OK) return false;
++    return strcmp(header, expected) == 0;
++}
++
++static bool _read_body(httpd_req_t* req, std::string& out)
++{
++    if (req->content_len == 0 || req->content_len > 4096) return false;
++    out.resize(req->content_len);
++    size_t received = 0;
++    while (received < out.size()) {
++        const int ret = httpd_req_recv(req, out.data() + received, out.size() - received);
++        if (ret == HTTPD_SOCK_ERR_TIMEOUT) continue;
++        if (ret <= 0) return false;
++        received += static_cast<size_t>(ret);
++    }
++    return true;
++}
++
++static bool _get_int(cJSON* args, const char* key, bool required, int& value, bool& present, std::string& error)
++{
++    present = false;
++    cJSON* item = cJSON_GetObjectItemCaseSensitive(args, key);
++    if (item == nullptr) {
++        if (required) {
++            error = std::string("missing argument: ") + key;
++            return false;
++        }
++        return true;
++    }
++    if (!cJSON_IsNumber(item)) {
++        error = std::string("argument must be an integer: ") + key;
++        return false;
++    }
++    value   = item->valueint;
++    present = true;
++    return true;
++}
++
++static bool _dispatch_tool(const std::string& name, cJSON* args, cJSON* result, std::string& error)
++{
++    if (name == "head_get_angles") {
++        LvglLockGuard lock;
++        auto& motion      = GetStackChan().motion();
++        const int yaw     = motion.yawServo().getCurrentAngle() / 10;
++        const int pitch   = motion.pitchServo().getCurrentAngle() / 10;
++        cJSON_AddNumberToObject(result, "yaw", yaw);
++        cJSON_AddNumberToObject(result, "pitch", pitch);
++        return true;
++    }
++
++    if (name == "head_move") {
++        if (!cJSON_IsObject(args)) {
++            error = "arguments must be an object";
++            return false;
++        }
++        int yaw = 0, pitch = 0, speed = 150;
++        bool has_yaw = false, has_pitch = false, has_speed = false;
++        if (!_get_int(args, "yaw", false, yaw, has_yaw, error)) return false;
++        if (!_get_int(args, "pitch", false, pitch, has_pitch, error)) return false;
++        if (!_get_int(args, "speed", false, speed, has_speed, error)) return false;
++        if (!has_yaw && !has_pitch) {
++            error = "at least one of yaw or pitch is required";
++            return false;
++        }
++        if (has_yaw && (yaw < -128 || yaw > 128)) {
++            error = "yaw must be between -128 and 128";
++            return false;
++        }
++        if (has_pitch && (pitch < 0 || pitch > 90)) {
++            error = "pitch must be between 0 and 90";
++            return false;
++        }
++        if (speed < 100 || speed > 1000) {
++            error = "speed must be between 100 and 1000";
++            return false;
++        }
++
++        {
++            LvglLockGuard lock;
++            auto& motion = GetStackChan().motion();
++            if (has_pitch) motion.pitchServo().moveWithSpeed(pitch * 10, speed);
++            if (has_yaw) motion.yawServo().moveWithSpeed(yaw * 10, speed);
++        }
++        cJSON_AddBoolToObject(result, "moved", 1);
++        return true;
++    }
++
++    if (name == "led_set_color") {
++        if (!cJSON_IsObject(args)) {
++            error = "arguments must be an object";
++            return false;
++        }
++        int red = 0, green = 0, blue = 0;
++        bool has_red = false, has_green = false, has_blue = false;
++        if (!_get_int(args, "red", true, red, has_red, error)) return false;
++        if (!_get_int(args, "green", true, green, has_green, error)) return false;
++        if (!_get_int(args, "blue", true, blue, has_blue, error)) return false;
++        if (red < 0 || red > 168 || green < 0 || green > 168 || blue < 0 || blue > 168) {
++            error = "red, green and blue must be between 0 and 168";
++            return false;
++        }
++        {
++            LvglLockGuard lock;
++            GetStackChan().leftNeonLight().setColor(red, green, blue);
++            GetStackChan().rightNeonLight().setColor(red, green, blue);
++        }
++        cJSON_AddBoolToObject(result, "set", 1);
++        return true;
++    }
++
++    if (name == "led_off") {
++        {
++            LvglLockGuard lock;
++            GetStackChan().leftNeonLight().setColor(0, 0, 0);
++            GetStackChan().rightNeonLight().setColor(0, 0, 0);
++        }
++        cJSON_AddBoolToObject(result, "off", 1);
++        return true;
++    }
++
++    error = "unknown tool: " + name;
++    return false;
++}
++
++static esp_err_t _handle_health(httpd_req_t* req)
++{
++    cJSON* root = cJSON_CreateObject();
++    if (root == nullptr) return httpd_resp_send_500(req);
++    cJSON_AddBoolToObject(root, "ok", 1);
++    cJSON_AddStringToObject(root, "service", "stackchan-local-mcp");
++    cJSON_AddStringToObject(root, "version", FIRMWARE_VERSION);
++    cJSON_AddBoolToObject(root, "token_required", 1);
++    return _send_json(req, 200, root);
++}
++
++static esp_err_t _handle_tool(httpd_req_t* req)
++{
++    if (!_authorized(req)) return _send_error(req, 403, "forbidden");
++
++    std::string body;
++    if (!_read_body(req, body)) return _send_error(req, 400, "invalid or missing JSON body");
++
++    cJSON* root = cJSON_ParseWithLength(body.data(), body.size());
++    if (root == nullptr) return _send_error(req, 400, "invalid JSON");
++
++    cJSON* name = cJSON_GetObjectItemCaseSensitive(root, "name");
++    if (!cJSON_IsString(name) || name->valuestring == nullptr) {
++        cJSON_Delete(root);
++        return _send_error(req, 400, "missing tool name");
++    }
++    cJSON* args = cJSON_GetObjectItemCaseSensitive(root, "arguments");
++    if (args != nullptr && !cJSON_IsObject(args)) {
++        cJSON_Delete(root);
++        return _send_error(req, 400, "arguments must be an object");
++    }
++
++    cJSON* result = cJSON_CreateObject();
++    if (result == nullptr) {
++        cJSON_Delete(root);
++        return httpd_resp_send_500(req);
++    }
++    std::string error;
++    const bool ok = _dispatch_tool(name->valuestring, args, result, error);
++    if (!ok) {
++        cJSON_Delete(result);
++        cJSON_Delete(root);
++        return _send_error(req, 400, error.c_str());
++    }
++
++    cJSON* response = cJSON_CreateObject();
++    if (response == nullptr) {
++        cJSON_Delete(result);
++        cJSON_Delete(root);
++        return httpd_resp_send_500(req);
++    }
++    cJSON_AddBoolToObject(response, "ok", 1);
++    cJSON_AddItemToObject(response, "result", result);
++    cJSON_Delete(root);
++    return _send_json(req, 200, response);
++}
++
++static httpd_uri_t _health_uri = {
++    .uri      = "/health",
++    .method   = HTTP_GET,
++    .handler  = _handle_health,
++    .user_ctx = nullptr,
++};
++
++static httpd_uri_t _tool_uri = {
++    .uri      = "/tool",
++    .method   = HTTP_POST,
++    .handler  = _handle_tool,
++    .user_ctx = nullptr,
++};
++
++static void _local_mcp_task(void*)
++{
++    // Give main.cpp time to finish installing the Mooncake apps before the
++    // network bring-up can request the setup flow.
++    vTaskDelay(pdMS_TO_TICKS(3000));
++    mclog::tagInfo(_tag, "starting Wi-Fi for local body control");
++    GetHAL().startNetwork([](std::string_view msg) { mclog::tagInfo(_tag, "network: {}", msg); });
++
++    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
++    config.server_port     = 8788;
++    config.stack_size      = 8192;
++    config.max_uri_handlers = 8;
++    config.lru_purge_enable = true;
++
++    while (true) {
++        const esp_err_t err = httpd_start(&_local_mcp_server, &config);
++        if (err == ESP_OK) {
++            httpd_register_uri_handler(_local_mcp_server, &_health_uri);
++            httpd_register_uri_handler(_local_mcp_server, &_tool_uri);
++            mclog::tagInfo(_tag, "local body-control server listening on port 8788");
++            vTaskDelete(nullptr);
++            return;
++        }
++        mclog::tagError(_tag, "httpd_start failed: {}", esp_err_to_name(err));
++        vTaskDelay(pdMS_TO_TICKS(2000));
++    }
++}
++
++void stackchan_local_mcp_start()
++{
++    const char* token = CONFIG_STACKCHAN_LOCAL_MCP_TOKEN;
++    if (token == nullptr || token[0] == '\0') {
++        mclog::tagInfo(_tag, "disabled: no local MCP token configured");
++        return;
++    }
++    xTaskCreatePinnedToCore(_local_mcp_task, "local_mcp", 8192, nullptr, 2, nullptr, 1);
++}
