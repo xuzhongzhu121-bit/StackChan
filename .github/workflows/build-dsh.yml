@@ -20,6 +20,37 @@ jobs:
       - name: Apply local body-control patch
         run: git apply firmware/patches/stackchan-local-mcp.patch
 
+      - name: Apply Yan Su avatar patch
+        run: git apply firmware/patches/stackchan-avatar.patch
+
+      - name: Decode Yan Su portrait for firmware
+        working-directory: firmware/main/stackchan/avatar/skins/default
+        run: |
+          python3 - <<'PY'
+          import base64
+          from pathlib import Path
+
+          jpg = base64.b64decode(Path('yan_su_avatar_320x240.jpg.b64').read_text())
+          lines = [
+              '// Generated from state/self/portraits/susu-seed-original.jpg — 言溯 personal avatar.',
+              '#include <cstddef>',
+              '#include <cstdint>',
+              '',
+              'namespace yan_su_avatar {',
+              'extern const uint8_t jpeg[] = {',
+          ]
+          for i in range(0, len(jpg), 16):
+              lines.append('    ' + ', '.join(f'0x{b:02x}' for b in jpg[i:i + 16]) + ',')
+          lines.extend([
+              '};',
+              f'extern const size_t jpeg_len = {len(jpg)};',
+              '}  // namespace yan_su_avatar',
+              '',
+          ])
+          Path('yan_su_avatar_jpeg.cpp').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+          print(f'generated {len(jpg)} bytes')
+          PY
+
       - name: Generate local MCP token
         working-directory: firmware
         run: |
