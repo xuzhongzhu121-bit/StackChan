@@ -1,4 +1,4 @@
-          name: Build StackChan DSH body firmware
+name: Build StackChan DSH body firmware
 
 on:
   workflow_dispatch:
