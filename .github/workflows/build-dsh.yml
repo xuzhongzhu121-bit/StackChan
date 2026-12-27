@@ -23,6 +23,9 @@ jobs:
       - name: Apply Yan Su avatar patch
         run: git apply firmware/patches/stackchan-avatar.patch
 
+      - name: Apply WiFi reuse patch
+        run: git apply firmware/patches/stackchan-wifi-reuse.patch
+
       - name: Decode Yan Su portrait for firmware
         working-directory: firmware/main/stackchan/avatar/skins/default
         run: |
