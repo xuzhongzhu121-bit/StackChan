@@ -57,7 +57,7 @@ diff --git a/firmware/main/hal/hal_local_mcp.cpp b/firmware/main/hal/hal_local_m
 new file mode 100644
 --- /dev/null
 +++ b/firmware/main/hal/hal_local_mcp.cpp
-@@ -0,0 +1,333 @@
+@@ -0,0 +1,316 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 M5Stack Technology CO LTD
 + * SPDX-License-Identifier: MIT
@@ -82,20 +82,6 @@ new file mode 100644
 +
 +static const std::string_view _tag = "LOCAL-MCP";
 +static httpd_handle_t _local_mcp_server = nullptr;
-+
-+static void _stop_local_mcp_for_xiaozhi_task(void*)
-+{
-+    // XiaoZhi needs nearly all internal SRAM for AFE + TLS. Stop our HTTP
-+    // server shortly after accepting the switch request, but keep Wi-Fi up
-+    // so the patched WifiBoard can reuse the already-connected station.
-+    vTaskDelay(pdMS_TO_TICKS(800));
-+    if (_local_mcp_server != nullptr) {
-+        httpd_stop(_local_mcp_server);
-+        _local_mcp_server = nullptr;
-+        mclog::tagInfo(_tag, "local body-control server stopped for XiaoZhi");
-+    }
-+    vTaskDelete(nullptr);
-+}
 +
 +static const char* _status_text(int status)
 +{
@@ -272,9 +258,6 @@ new file mode 100644
 +        // Test/remote-open path: main.cpp will uninstall Mooncake and enter
 +        // XiaoZhi. It does not return to the launcher until reboot.
 +        GetHAL().requestXiaozhiStart();
-+        // httpd_stop() tears down the server task and needs more stack than the
-+        // bare log call suggests; 2048 overflowed and rebooted the device.
-+        xTaskCreatePinnedToCore(_stop_local_mcp_for_xiaozhi_task, "local_mcp_stop", 8192, nullptr, 1, nullptr, 1);
 +        cJSON_AddBoolToObject(result, "requested", 1);
 +        return true;
 +    }
