@@ -35,22 +35,58 @@ diff --git a/firmware/main/Kconfig.projbuild b/firmware/main/Kconfig.projbuild
 diff --git a/firmware/main/main.cpp b/firmware/main/main.cpp
 --- a/firmware/main/main.cpp
 +++ b/firmware/main/main.cpp
-@@ -50,6 +50,20 @@
+@@ -10,9 +10,30 @@
+ #include <apps/apps.h>
+ #include <hal/hal.h>
+ #include <hal/hal_toggles.h>
++#include <settings.h>
++#include <esp_system.h>
+ 
+ using namespace mooncake;
+ using namespace smooth_ui_toolkit;
++
++static constexpr const char* k_oneshot_ns  = "dsh_oneshot";
++static constexpr const char* k_oneshot_key = "ai_boot";
++
++static bool consume_one_shot_ai_boot()
++{
++    Settings settings(k_oneshot_ns, true);
++    const bool requested = settings.GetBool(k_oneshot_key, false);
++    if (requested) {
++        settings.SetBool(k_oneshot_key, false);
++    }
++    return requested;
++}
++
++static void request_one_shot_ai_boot()
++{
++    Settings settings(k_oneshot_ns, true);
++    settings.SetBool(k_oneshot_key, true);
++}
+ 
+ extern "C" void app_main(void)
+ {
+@@ -27,7 +48,9 @@
+     ui_hal::on_delay([](uint32_t ms) { GetHAL().delay(ms); });
+     ui_hal::on_get_tick([]() { return GetHAL().millis(); });
+ 
+-    const bool skip_mooncake = GetHAL().getXiaozhiConfig().startAiAgentOnBoot && GetHAL().getWarmRebootTarget() < 0;
++    const bool one_shot_ai_boot = consume_one_shot_ai_boot();
++    const bool skip_mooncake =
++        (GetHAL().getXiaozhiConfig().startAiAgentOnBoot || one_shot_ai_boot) && GetHAL().getWarmRebootTarget() < 0;
+ 
+     if (!skip_mooncake) {
+         // Install apps
+@@ -50,6 +73,14 @@
  
              GetMooncake().update();
  
 +            if (GetHAL().consumeAiAppOpenRequest()) {
-+                // Reach AI through the normal app-open path so the launcher
-+                // closes and destroys its LVGL view before Mooncake uninstalls
-+                // every app. Calling requestXiaozhiStart() directly from the
-+                // HTTP task skipped that teardown and crashed in
-+                // lv_event_mark_deleted().
-+                for (const auto& props : GetMooncake().getAllAppProps()) {
-+                    if (props.info.name == "AI.AGENT") {
-+                        GetMooncake().openApp(props.appID);
-+                        break;
-+                    }
-+                }
++                // A one-shot reboot skips Mooncake entirely on the next boot.
++                // This avoids the LVGL/Mooncake teardown race that can panic
++                // while the launcher view is being destroyed.
++                request_one_shot_ai_boot();
++                esp_restart();
 +            }
 +
              if (GetHAL().isXiaozhiStartRequested()) {
@@ -320,8 +356,8 @@ new file mode 100644
 +    }
 +
 +    if (name == "start_ai_agent") {
-+        // Open through Mooncake's normal app-open path. The AI app's onOpen()
-+        // sets the xiaozhi start request only after the launcher has closed.
++        // The main loop persists a one-shot flag and reboots; on the next
++        // boot Mooncake is skipped and XiaoZhi starts directly.
 +        GetHAL().requestAiAppOpen();
 +        cJSON_AddBoolToObject(result, "requested", 1);
 +        return true;
